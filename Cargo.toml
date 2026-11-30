@@ -1,0 +1,18 @@
+[package]
+name = "patrician-build_anywhere"
+version = "0.1.0-beta"
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/onethree7/patrician-build_anywhere"
+description = "Build Anywhere mod for Patrician III"
+
+[lib]
+crate-type = ["cdylib"]
+name = "build_anywhere"
+
+[dependencies]
+hooklet = "0.1.8"
+log = "0.4"
+win_dbg_logger = "0.1"
+
+[workspace]
