@@ -1,6 +1,6 @@
 [package]
 name = "patrician-build_anywhere"
-version = "0.1.0-beta"
+version = "0.2.0-beta"
 edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/onethree7/patrician-build_anywhere"

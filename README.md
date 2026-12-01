@@ -1,6 +1,6 @@
 # Patrician III Build Anywhere
 
-Version 0.1.0-beta · Work in progress · Slowly maintained & Fun release.
+Version 0.2.0-beta · Work in progress · Slowly maintained & Fun release.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/onethree7/patrician-build_anywhere/main/assets/build-anywhere-cover.png" alt="Patrician III Build Anywhere 0.1.0-beta release cover" width="360">
@@ -39,7 +39,7 @@ The DLL targets the 32-bit Windows executable. At startup it checks the expected
 
 You need Patrician III and the P3Modding modloader.
 
-1. Download patrician-build_anywhere-0.1.0-beta.zip from the [Releases](https://github.com/onethree7/patrician-build_anywhere/releases) page.
+1. Download patrician-build_anywhere-0.2.0-beta.zip from the [Releases](https://github.com/onethree7/patrician-build_anywhere/releases) page.
 2. Extract it into the game folder, keeping the mods directory structure. Copy mods\build_anywhere.dll into the game's mods folder.
 3. Start the game with Patrician3_modloader.exe.
 
