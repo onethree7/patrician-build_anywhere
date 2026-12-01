@@ -36,6 +36,45 @@ const MUTATE_CALLS: [u32; 11] = [
     0x0052_2226,
     0x0052_2271,
 ];
+// Command 0x26 (demolish) is dispatched by `call 0x0053cf50` with the command as `this`.
+// Command layout: +0x04 town index, +0x08 owner (player index), +0x0c x, +0x10 y.
+const DEMOLISH_COMMAND_CALL: u32 = 0x0053_5baf;
+const DEMOLISH_COMMAND_EXECUTE: u32 = 0x0053_cf50;
+const DEMOLISH_COMMAND_TOWN: usize = 0x04;
+const DEMOLISH_COMMAND_PLAYER: usize = 0x08;
+const DEMOLISH_COMMAND_X: usize = 0x0c;
+const DEMOLISH_COMMAND_Y: usize = 0x10;
+// Town buildings: 8-byte slots at [town+0x75c] (x, y, owner, type, next u16, ...),
+// slot count at +0x776, free list at +0x760, and linked lists headed at +0x762..+0x76a.
+// The executor only walks the owner's lists and the +0x762 list; city-owned houses
+// live in +0x764 (observed in game).
+const TOWN_BUILDING_AT: u32 = 0x0051_f1f0;
+const TOWN_BUILDING_SLOT_COUNT: usize = 0x776;
+const TOWN_SEARCHED_BUILDING_LIST: usize = 0x762;
+const TOWN_BUILDING_LISTS: [usize; 5] = [0x762, 0x764, 0x766, 0x768, 0x76a];
+const PLAYER_COUNT: u32 = 0x006d_e4aa;
+const CURRENT_PLAYER_ID: u32 = 0x006d_fc14;
+// Vtable slot +0x12c (refresh) of the business, single-button and house panels.
+const DEMOLITION_PANEL_UPDATE_SLOTS: [(u32, u32); 3] = [(0x0067_7e64, 0x005a_1dc0), (0x0067_85d4, 0x005a_8620), (0x0067_8e5c, 0x005a_f420)];
+// Vtable slot +0x124 (open). It registers the action buttons with the UI manager,
+// but only for the owner; an unregistered button is neither drawn nor clickable.
+// The panels' close methods unregister every action button unconditionally.
+const DEMOLITION_PANEL_OPEN_SLOTS: [(u32, u32); 3] = [(0x0067_7e5c, 0x005a_1b60), (0x0067_85cc, 0x005a_8590), (0x0067_8e54, 0x005a_f290)];
+const UI_MANAGER_HOLDER: u32 = 0x006d_a5f0;
+const UI_MANAGER_GET: u32 = 0x004b_9730;
+const UI_MANAGER_REGISTER: u32 = 0x004b_4e30;
+// Each panel's per-frame handler opens the native demolition confirmation when this
+// child is clicked (0x005afba0, inlined in the house panel) and keeps its enabled
+// state in sync with the native demolition preconditions.
+const BUSINESS_PANEL_DEMOLITION_BUTTON: usize = 0x27c;
+const SINGLE_BUTTON_PANEL_DEMOLITION_BUTTON: usize = 0xac;
+const HOUSE_PANEL_DEMOLITION_BUTTON: usize = 0xac;
+// House panel: +0x194 sends command 0x28; +0x27c/+0x364 are the rent "-"/"+"
+// buttons (command 0x62), whose clicks the game ignores for foreign owners.
+const HOUSE_PANEL_OTHER_BUTTONS: [usize; 3] = [0x194, 0x27c, 0x364];
+const BUSINESS_PANEL_OWNER: usize = 0x63f;
+const HOUSE_PANEL_OWNER: usize = 0x4ad;
+const SINGLE_BUTTON_PANEL_BUILDING: usize = 0x1b8;
 
 const BUILDING_DIRECTION_TABLE: u32 = 0x0067_2f84;
 const BUILDING_WIDTH_TABLE: u32 = 0x0067_2f64;
@@ -52,6 +91,7 @@ type CanBuildSiteFn = unsafe extern "thiscall" fn(*mut u8, *mut u8, *mut u8, u32
 type CanPreviewBuildFn = unsafe extern "thiscall" fn(*mut u8, u32, u32, u32, i32) -> u32;
 type BuildPreviewFn = unsafe extern "thiscall" fn(*mut u8, u32, u32, u32) -> u32;
 type PlaceBuildingFn = unsafe extern "thiscall" fn(*mut u8, u32, u32, u32, u32, i32);
+type DemolishCommandFn = unsafe extern "thiscall" fn(*mut u8);
 
 #[derive(Clone, Copy)]
 enum TerrainProfile {
@@ -104,8 +144,10 @@ unsafe fn install_hooks() -> Result<(), String> {
     let build_preview_hook = preview_build_site_anywhere as *const () as usize as u32;
     let validate_hook = can_build_anywhere as *const () as usize as u32;
     let mutate_hook = place_building_anywhere as *const () as usize as u32;
+    let demolish_executor = image_address(image_base, DEMOLISH_COMMAND_EXECUTE);
+    let demolish_hook = demolish_foreign_building as *const () as usize as u32;
 
-    let mut patches = Vec::with_capacity(SITE_VALIDATE_CALLS.len() + PREVIEW_VALIDATE_CALLS.len() + BUILD_PREVIEW_CALLS.len() + 1 + MUTATE_CALLS.len());
+    let mut patches = Vec::with_capacity(SITE_VALIDATE_CALLS.len() + PREVIEW_VALIDATE_CALLS.len() + BUILD_PREVIEW_CALLS.len() + 2 + MUTATE_CALLS.len());
     patches.extend(SITE_VALIDATE_CALLS.iter().copied().map(|site| (site, site_validator, site_validate_hook)));
     patches.extend(
         PREVIEW_VALIDATE_CALLS
@@ -122,6 +164,7 @@ unsafe fn install_hooks() -> Result<(), String> {
     );
     patches.push((VALIDATE_CALL, validator, validate_hook));
     patches.extend(MUTATE_CALLS.iter().copied().map(|site| (site, mutator, mutate_hook)));
+    patches.push((DEMOLISH_COMMAND_CALL, demolish_executor, demolish_hook));
 
     for &(site_va, expected_target, _) in &patches {
         let site = image_address(image_base, site_va);
@@ -129,6 +172,18 @@ unsafe fn install_hooks() -> Result<(), String> {
         if actual_target != expected_target {
             return Err(format!(
                 "call at {site_va:#010x} targets {actual_target:#010x}, expected {expected_target:#010x}"
+            ));
+        }
+    }
+
+    let panel_hooks = demolition_panel_hooks();
+    for &(slot_va, expected_function, _) in &panel_hooks {
+        let slot = image_address(image_base, slot_va);
+        let actual = ptr::read_unaligned(slot as *const u32);
+        let expected = image_address(image_base, expected_function);
+        if actual != expected {
+            return Err(format!(
+                "building-panel update slot {slot_va:#010x} points to {actual:#010x}, expected {expected:#010x}"
             ));
         }
     }
@@ -157,12 +212,41 @@ unsafe fn install_hooks() -> Result<(), String> {
         }
     }
 
+    let mut installed_panel_hooks = Vec::with_capacity(panel_hooks.len());
+    for &(slot_va, expected_function, replacement) in &panel_hooks {
+        let slot = image_address(image_base, slot_va);
+        let expected = image_address(image_base, expected_function).to_le_bytes();
+        let replacement = replacement.to_le_bytes();
+        match replace_slice_rwx(slot, &replacement) {
+            Ok(old) if old == expected => installed_panel_hooks.push((slot, old)),
+            Ok(old) => {
+                let restore_error = replace_slice_rwx(slot, &old).err();
+                rollback_pointer_patches(&installed_panel_hooks);
+                rollback(&installed);
+                IMAGE_BASE.store(0, Ordering::Release);
+                let restore_note = restore_error
+                    .map(|error| format!("; restoring the changed panel pointer failed: {error:?}"))
+                    .unwrap_or_default();
+                return Err(format!(
+                    "building-panel update slot {slot_va:#010x} changed while installing the hook; found {old:02x?}{restore_note}"
+                ));
+            }
+            Err(error) => {
+                rollback_pointer_patches(&installed_panel_hooks);
+                rollback(&installed);
+                IMAGE_BASE.store(0, Ordering::Release);
+                return Err(format!("could not hook building-panel update slot {slot_va:#010x}: {error:?}"));
+            }
+        }
+    }
+
     info!(
-        "Installed {} early site checks, {} building previews, {} preview checks, one placement check, and {} placement hooks",
+        "Installed {} early site checks, {} building previews, {} preview checks, one placement check, {} placement hooks, one demolition command hook, and {} building-panel hooks",
         SITE_VALIDATE_CALLS.len(),
         BUILD_PREVIEW_CALLS.len(),
         PREVIEW_VALIDATE_CALLS.len(),
-        MUTATE_CALLS.len()
+        MUTATE_CALLS.len(),
+        panel_hooks.len()
     );
     Ok(())
 }
@@ -196,6 +280,15 @@ unsafe fn validate_image(image_base: u32) -> Result<(), String> {
         BUILDING_HEIGHT_TABLE + 0x40,
         TOWN_COUNT + 4,
         TOWN_DATA_TABLE + 4,
+        CURRENT_PLAYER_ID + 4,
+        PLAYER_COUNT + 2,
+        DEMOLISH_COMMAND_CALL + 5,
+        DEMOLITION_PANEL_UPDATE_SLOTS
+            .iter()
+            .chain(DEMOLITION_PANEL_OPEN_SLOTS.iter())
+            .map(|(address, _)| *address + 4)
+            .max()
+            .expect("the building-panel hook list is non-empty"),
     ]
     .into_iter()
     .max()
@@ -205,6 +298,41 @@ unsafe fn validate_image(image_base: u32) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+fn demolition_panel_hooks() -> [(u32, u32, u32); 6] {
+    [
+        (
+            DEMOLITION_PANEL_OPEN_SLOTS[0].0,
+            DEMOLITION_PANEL_OPEN_SLOTS[0].1,
+            business_panel_open as *const () as usize as u32,
+        ),
+        (
+            DEMOLITION_PANEL_OPEN_SLOTS[1].0,
+            DEMOLITION_PANEL_OPEN_SLOTS[1].1,
+            single_button_panel_open as *const () as usize as u32,
+        ),
+        (
+            DEMOLITION_PANEL_OPEN_SLOTS[2].0,
+            DEMOLITION_PANEL_OPEN_SLOTS[2].1,
+            house_panel_open as *const () as usize as u32,
+        ),
+        (
+            DEMOLITION_PANEL_UPDATE_SLOTS[0].0,
+            DEMOLITION_PANEL_UPDATE_SLOTS[0].1,
+            business_panel_update as *const () as usize as u32,
+        ),
+        (
+            DEMOLITION_PANEL_UPDATE_SLOTS[1].0,
+            DEMOLITION_PANEL_UPDATE_SLOTS[1].1,
+            single_button_panel_update as *const () as usize as u32,
+        ),
+        (
+            DEMOLITION_PANEL_UPDATE_SLOTS[2].0,
+            DEMOLITION_PANEL_UPDATE_SLOTS[2].1,
+            house_panel_update as *const () as usize as u32,
+        ),
+    ]
 }
 
 unsafe fn read_call_target(site: u32) -> Option<u32> {
@@ -234,6 +362,240 @@ unsafe fn rollback(installed: &[(u32, [u8; 5])]) {
             error!("Failed to roll back a partial placement hook at {address:#010x}");
         }
     }
+}
+
+unsafe fn rollback_pointer_patches(installed: &[(u32, [u8; 4])]) {
+    for (address, bytes) in installed.iter().rev() {
+        if replace_slice_rwx(*address, bytes).is_err() {
+            error!("Failed to roll back a building-panel vtable hook at {address:#010x}");
+        }
+    }
+}
+
+type BuildingPanelUpdateFn = unsafe extern "thiscall" fn(*mut u8);
+
+unsafe fn business_panel_owner(panel: *mut u8) -> Option<u8> {
+    (!panel.is_null()).then(|| ptr::read_unaligned(panel.add(BUSINESS_PANEL_OWNER)))
+}
+
+unsafe fn single_button_panel_owner(panel: *mut u8) -> Option<u8> {
+    if panel.is_null() {
+        return None;
+    }
+    let building = ptr::read_unaligned(panel.add(SINGLE_BUTTON_PANEL_BUILDING) as *const *mut u8);
+    (!building.is_null()).then(|| ptr::read_unaligned(building.add(2)))
+}
+
+unsafe fn house_panel_owner(panel: *mut u8) -> Option<u8> {
+    (!panel.is_null()).then(|| ptr::read_unaligned(panel.add(HOUSE_PANEL_OWNER)))
+}
+
+unsafe extern "thiscall" fn business_panel_open(panel: *mut u8) {
+    call_original_panel_update(panel, DEMOLITION_PANEL_OPEN_SLOTS[0].1);
+    if panel_owner_is_foreign(business_panel_owner(panel)) {
+        register_demolition_button(panel, BUSINESS_PANEL_DEMOLITION_BUTTON);
+    }
+}
+
+unsafe extern "thiscall" fn single_button_panel_open(panel: *mut u8) {
+    call_original_panel_update(panel, DEMOLITION_PANEL_OPEN_SLOTS[1].1);
+    if panel_owner_is_foreign(single_button_panel_owner(panel)) {
+        register_demolition_button(panel, SINGLE_BUTTON_PANEL_DEMOLITION_BUTTON);
+    }
+}
+
+unsafe extern "thiscall" fn house_panel_open(panel: *mut u8) {
+    call_original_panel_update(panel, DEMOLITION_PANEL_OPEN_SLOTS[2].1);
+    if panel_owner_is_foreign(house_panel_owner(panel)) {
+        register_demolition_button(panel, HOUSE_PANEL_DEMOLITION_BUTTON);
+    }
+}
+
+/// Registers the button with the UI manager exactly as the native open method does
+/// for the owner, then shows and enables it.
+unsafe fn register_demolition_button(panel: *mut u8, button_offset: usize) {
+    let Some(image_base) = active_image_base() else {
+        return;
+    };
+    let get_manager: unsafe extern "thiscall" fn(*mut u8) -> *mut u8 = mem::transmute(image_address(image_base, UI_MANAGER_GET) as usize);
+    let register: unsafe extern "thiscall" fn(*mut u8, *mut u8) = mem::transmute(image_address(image_base, UI_MANAGER_REGISTER) as usize);
+    let manager = get_manager(image_address(image_base, UI_MANAGER_HOLDER) as *mut u8);
+    if manager.is_null() {
+        return;
+    }
+    register(manager, panel.add(button_offset));
+    expose_demolition_button(panel, button_offset);
+}
+
+unsafe extern "thiscall" fn business_panel_update(panel: *mut u8) {
+    call_original_panel_update(panel, DEMOLITION_PANEL_UPDATE_SLOTS[0].1);
+    if panel_owner_is_foreign(business_panel_owner(panel)) {
+        expose_demolition_button(panel, BUSINESS_PANEL_DEMOLITION_BUTTON);
+    }
+}
+
+unsafe extern "thiscall" fn single_button_panel_update(panel: *mut u8) {
+    call_original_panel_update(panel, DEMOLITION_PANEL_UPDATE_SLOTS[1].1);
+    if panel_owner_is_foreign(single_button_panel_owner(panel)) {
+        expose_demolition_button(panel, SINGLE_BUTTON_PANEL_DEMOLITION_BUTTON);
+    }
+}
+
+unsafe extern "thiscall" fn house_panel_update(panel: *mut u8) {
+    call_original_panel_update(panel, DEMOLITION_PANEL_UPDATE_SLOTS[2].1);
+    if !panel_owner_is_foreign(house_panel_owner(panel)) {
+        return;
+    }
+    for button_offset in HOUSE_PANEL_OTHER_BUTTONS {
+        set_button_state(panel, button_offset, false);
+    }
+    expose_demolition_button(panel, HOUSE_PANEL_DEMOLITION_BUTTON);
+}
+
+/// The native executor looks the building up in the command owner's per-town
+/// building lists and then in the town's own list. A city-owned building carries
+/// an owner outside the player range, which makes the executor return before the
+/// lookup. Run it as the current player instead, so the lookup reaches the town's
+/// list. The rest of the native removal is unchanged.
+unsafe extern "thiscall" fn demolish_foreign_building(command: *mut u8) {
+    let Some(image_base) = active_image_base() else {
+        return;
+    };
+    let original: DemolishCommandFn = mem::transmute(image_address(image_base, DEMOLISH_COMMAND_EXECUTE) as usize);
+    if command.is_null() {
+        original(command);
+        return;
+    }
+    let player_address = command.add(DEMOLISH_COMMAND_PLAYER) as *mut u32;
+    let owner = ptr::read_unaligned(player_address);
+    let player_count = u32::from(ptr::read_unaligned(image_address(image_base, PLAYER_COUNT) as *const u16));
+    let current_player = ptr::read_unaligned(image_address(image_base, CURRENT_PLAYER_ID) as *const u32);
+    let executor_player = demolition_executor_player(owner, player_count, current_player);
+    let Some(executor_player) = executor_player else {
+        original(command);
+        return;
+    };
+    let town_index = ptr::read_unaligned(command.add(DEMOLISH_COMMAND_TOWN) as *const u32);
+    let x = ptr::read_unaligned(command.add(DEMOLISH_COMMAND_X) as *const u32);
+    let y = ptr::read_unaligned(command.add(DEMOLISH_COMMAND_Y) as *const u32);
+    let Some(town) = town_record(image_base, town_index) else {
+        original(command);
+        return;
+    };
+    let Some(list_offset) = town_list_containing(image_base, town, x, y) else {
+        original(command);
+        return;
+    };
+    debug!("Demolishing a building owned by {owner:#x} from town list {list_offset:#x} as player {executor_player}");
+    let searched_head = town.add(TOWN_SEARCHED_BUILDING_LIST) as *mut u16;
+    let target_head = town.add(list_offset) as *mut u16;
+    let saved_searched_head = ptr::read_unaligned(searched_head);
+    if list_offset != TOWN_SEARCHED_BUILDING_LIST {
+        ptr::write_unaligned(searched_head, ptr::read_unaligned(target_head));
+    }
+    ptr::write_unaligned(player_address, executor_player);
+    original(command);
+    ptr::write_unaligned(player_address, owner);
+    if list_offset != TOWN_SEARCHED_BUILDING_LIST {
+        // The executor unlinks the building in place; a removed list head lands in the
+        // searched slot, so carry it back to the list it belongs to.
+        ptr::write_unaligned(target_head, ptr::read_unaligned(searched_head));
+        ptr::write_unaligned(searched_head, saved_searched_head);
+    }
+}
+
+unsafe fn town_record(image_base: u32, town_index: u32) -> Option<*mut u8> {
+    let town_count = ptr::read_unaligned(image_address(image_base, TOWN_COUNT) as *const u32);
+    let towns = ptr::read_unaligned(image_address(image_base, TOWN_DATA_TABLE) as *const *mut u8);
+    (!towns.is_null() && town_index < town_count).then(|| towns.add(town_index as usize * TOWN_RECORD_STRIDE))
+}
+
+/// Returns the offset of the town building list whose chain contains a building at x/y.
+unsafe fn town_list_containing(image_base: u32, town: *mut u8, x: u32, y: u32) -> Option<usize> {
+    let building_at: unsafe extern "thiscall" fn(*mut u8, u32) -> *mut u8 = mem::transmute(image_address(image_base, TOWN_BUILDING_AT) as usize);
+    let slot_count = u32::from(ptr::read_unaligned(town.add(TOWN_BUILDING_SLOT_COUNT) as *const u16));
+    for list_offset in TOWN_BUILDING_LISTS {
+        let mut id = u32::from(ptr::read_unaligned(town.add(list_offset) as *const u16));
+        let mut steps = 0;
+        while id < slot_count && steps <= slot_count {
+            let building = building_at(town, id);
+            if building.is_null() {
+                break;
+            }
+            if u32::from(ptr::read(building)) == x && u32::from(ptr::read(building.add(1))) == y {
+                return Some(list_offset);
+            }
+            id = u32::from(ptr::read_unaligned(building.add(4) as *const u16));
+            steps += 1;
+        }
+    }
+    None
+}
+
+fn demolition_executor_player(owner: u32, player_count: u32, current_player: u32) -> Option<u32> {
+    (owner >= player_count && current_player < player_count).then_some(current_player)
+}
+
+unsafe fn call_original_panel_update(panel: *mut u8, preferred_address: u32) {
+    let Some(image_base) = active_image_base() else {
+        return;
+    };
+    let original: BuildingPanelUpdateFn = mem::transmute(image_address(image_base, preferred_address) as usize);
+    original(panel);
+}
+
+unsafe fn panel_owner_is_foreign(owner: Option<u8>) -> bool {
+    let Some(owner) = owner else {
+        return false;
+    };
+    current_player_byte().is_some_and(|current_player| owner_is_foreign(owner, u32::from(current_player)))
+}
+
+unsafe fn current_player_byte() -> Option<u8> {
+    let image_base = active_image_base()?;
+    let current_player = ptr::read_unaligned(image_address(image_base, CURRENT_PLAYER_ID) as *const u32);
+    u8::try_from(current_player).ok()
+}
+
+fn owner_is_foreign(owner: u8, current_player: u32) -> bool {
+    u32::from(owner) != current_player
+}
+
+unsafe fn expose_demolition_button(panel: *mut u8, button_offset: usize) {
+    set_button_state(panel, button_offset, true);
+}
+
+unsafe fn set_button_state(panel: *mut u8, button_offset: usize, visible: bool) {
+    if panel.is_null() {
+        return;
+    }
+    // The game stores each button's dispatch table in this field and passes
+    // the field address as `this` when invoking its methods.
+    let button_field = panel.add(button_offset);
+
+    let state = i32::from(visible);
+    call_button_method(button_field, 0xcc, state);
+    call_button_method(button_field, 0x34, state);
+}
+
+unsafe fn call_button_method(button_field: *mut u8, method_offset: usize, value: i32) {
+    let Some(method_address) = button_method(button_field, method_offset) else {
+        return;
+    };
+    let method: unsafe extern "thiscall" fn(*mut u8, i32) = mem::transmute(method_address);
+    method(button_field, value);
+}
+
+unsafe fn button_method(button_field: *mut u8, method_offset: usize) -> Option<usize> {
+    if button_field.is_null() {
+        return None;
+    }
+    let dispatch_table = ptr::read_unaligned(button_field as *const *const u8);
+    if dispatch_table.is_null() {
+        return None;
+    }
+    let method_address = ptr::read_unaligned(dispatch_table.add(method_offset) as *const usize);
+    (method_address != 0).then_some(method_address)
 }
 
 unsafe extern "thiscall" fn can_build_anywhere(map: *mut u8, x: u32, y: u32, building: u32, orientation: i32) -> u32 {
@@ -593,6 +955,59 @@ fn is_dry_land(cell: u8) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    static LAST_BUTTON_FIELD: AtomicU32 = AtomicU32::new(0);
+    static LAST_BUTTON_STATE: AtomicU32 = AtomicU32::new(u32::MAX);
+
+    unsafe extern "thiscall" fn capture_button_method(button_field: *mut u8, state: i32) {
+        LAST_BUTTON_FIELD.store(button_field as u32, Ordering::SeqCst);
+        LAST_BUTTON_STATE.store(state as u32, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn demolition_action_is_enabled_for_city_and_competitor_owners() {
+        assert!(owner_is_foreign(0, 1));
+        assert!(owner_is_foreign(2, 1));
+    }
+
+    #[test]
+    fn demolition_action_keeps_the_native_state_for_the_player_owner() {
+        assert!(!owner_is_foreign(1, 1));
+    }
+
+    #[test]
+    fn city_owned_demolition_runs_as_the_current_player() {
+        assert_eq!(demolition_executor_player(0xff, 6, 2), Some(2));
+        assert_eq!(demolition_executor_player(6, 6, 2), Some(2));
+    }
+
+    #[test]
+    fn player_and_competitor_demolition_keep_the_native_owner() {
+        assert_eq!(demolition_executor_player(2, 6, 2), None);
+        assert_eq!(demolition_executor_player(4, 6, 2), None);
+        assert_eq!(demolition_executor_player(0xff, 6, 0xff), None);
+    }
+
+    #[test]
+    fn house_panel_exposes_the_native_demolish_button_not_the_rent_buttons() {
+        assert!(!HOUSE_PANEL_OTHER_BUTTONS.contains(&HOUSE_PANEL_DEMOLITION_BUTTON));
+    }
+
+    #[test]
+    fn button_method_reads_the_dispatch_table_from_its_panel_field() {
+        let mut dispatch_table = [0usize; 0xcc / mem::size_of::<usize>() + 1];
+        dispatch_table[0xcc / mem::size_of::<usize>()] = capture_button_method as *const () as usize;
+        let mut table_pointer = dispatch_table.as_mut_ptr() as *const u8;
+        let button_field = (&mut table_pointer as *mut *const u8).cast::<u8>();
+        LAST_BUTTON_FIELD.store(0, Ordering::SeqCst);
+        LAST_BUTTON_STATE.store(u32::MAX, Ordering::SeqCst);
+
+        unsafe {
+            call_button_method(button_field, 0xcc, 1);
+        }
+        assert_eq!(LAST_BUTTON_FIELD.load(Ordering::SeqCst), button_field as u32);
+        assert_eq!(LAST_BUTTON_STATE.load(Ordering::SeqCst), 1);
+    }
 
     #[test]
     fn preview_uses_town_array_index_for_map_lookup() {
