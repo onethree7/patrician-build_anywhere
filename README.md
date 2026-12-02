@@ -13,7 +13,7 @@ A Patrician III mod · 0.2.0-beta · slowly maintained, mostly for fun</p>
 
 - **Build on any clear ground.** Green building site? Optional. Workshops in the meadow, houses in odd corners, wells wherever you like.
 - **Wipe competitor buildings off the map.** Their workshop is in your way? Not for long.
-- **Wipe city buildings off the map.** Yes, finally. The city's houses and businesses get the same demolish button as yours.
+- **Wipe city buildings off the map.** Yes, finally. The city's houses get the same demolish button as yours.
 - **Plan your town badly, at scale.** Nobody stops you. That's the point.
 
 ## Guaranteed side effects
