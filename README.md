@@ -1,89 +1,62 @@
-# Patrician III Build Anywhere
-
-Version 0.2.0-beta · Work in progress · Slowly maintained & Fun release.
-
 <p align="center">
-  <img src="https://raw.githubusercontent.com/onethree7/patrician-build_anywhere/main/assets/build-anywhere-cover.png" alt="Patrician III Build Anywhere 0.1.0-beta release cover" width="360">
+  <img src="https://raw.githubusercontent.com/onethree7/patrician-build_anywhere/main/assets/build-anywhere-cover.png" alt="Patrician III Build Anywhere" width="360">
 </p>
 
-Build eligible buildings on suitable open ground, including places the game does not mark as a green building site, and demolish buildings owned by the city or by competitors. This is an early beta. Please report problems through GitHub Issues; maintenance is slow, so include enough detail to reproduce the issue.
+<h1 align="center">Build Anywhere</h1>
 
-## What it changes
+<p align="center"><b>Build where you shouldn't. Tear down what isn't yours.</b><br>
+A Patrician III mod · 0.2.0-beta · slowly maintained, mostly for fun</p>
 
-The mod lets supported buildings use clear, unmarked town ground while keeping their terrain requirements:
+---
 
-- Production businesses, houses, warehouses, wells and civic buildings require dry land.
-- Fisheries require a clear land footprint next to water.
-- Roads and wall-mounted actions such as towers, gates and ports keep the game's own road and wall rules.
-- The game's normal checks still handle ownership, materials, money and other construction requirements.
+## What you can break
 
-The green building-site overlay stays as it is. On a clear unmarked site that the mod accepts, the building preview turns light. A light preview means the location is valid for terrain and footprint; the game can still reject construction for its normal cost, material or ownership checks.
+- **Build on any clear ground.** Green building site? Optional. Workshops in the meadow, houses in odd corners, wells wherever you like.
+- **Wipe competitor buildings off the map.** Their workshop is in your way? Not for long.
+- **Wipe city buildings off the map.** Yes, finally. The city's houses and businesses get the same demolish button as yours.
+- **Plan your town badly, at scale.** Nobody stops you. That's the point.
 
-Building operation IDs follow the P3Modding [building reference](https://p3modding.github.io/basics/buildings.html).
+## Guaranteed side effects
 
-## Demolition
+Something unexpected **will** happen. The game was never designed for players flattening the mayor's housing estate, and it has opinions about that. Expect odd citizens, odd statistics and odd moods.
 
-Buildings owned by the city or by competitors get the game's own demolish button, in the same place it appears on your own buildings. Clicking it opens the normal "Möchtet Ihr dieses Gebäude wirklich abreißen?" confirmation, and the game removes the building with its usual cleanup. The game still decides when the button is enabled, so its existing restrictions, such as buildings that are currently in use, still apply.
+**Save first. Demolition cannot be undone.**
 
-This covers houses, production businesses and other buildings that use the standard building information panel. Buildings with their own interaction menu, such as the church, do not get a demolish button. Removing a city-owned building requires you to have a presence in that town, for example an office.
+## What still stops you
 
-Demolition cannot be undone. Save before trying it on a game you care about.
+- Money, materials and the game's usual building checks still apply. The mod finds you the ground, not the gold.
+- Fisheries still need water next door. Roads, walls, towers and gates follow the game's own rules.
+- Buildings that are in use can't be demolished. To remove city buildings in a town, you need a presence there (an office, for example).
+- Churches and other buildings with their own menu are safe from you. For now.
+
+## Install
+
+1. Get [**patrician-build_anywhere-0.2.0-beta.zip**](https://github.com/onethree7/patrician-build_anywhere/releases) and extract it into the game folder, so you end up with `mods\build_anywhere.dll`.
+2. Start the game with `Patrician3_modloader.exe` (P3Modding modloader).
+
+To uninstall, delete `mods\build_anywhere.dll`.
 
 ## Compatibility
 
-This beta was runtime-tested with the Patrician III development test installation and the P3Modding modloader. Other game editions and executable variants have not been validated separately.
+Tested on the Patrician III development test installation with the P3Modding modloader. If your executable doesn't match, the mod logs an error at startup and leaves the game alone.
 
-The DLL targets the 32-bit Windows executable. At startup it checks the expected game call sites and building-panel tables before installing its hooks. If the executable does not match, the mod reports an error and leaves the game code unchanged.
+## Broke something interesting?
 
-## Installation
+Open an [issue](https://github.com/onethree7/patrician-build_anywhere/issues) with your Patrician3.exe version or SHA-256, the town, the building and its owner, and what happened. Screenshots are welcome; only attach saves you're happy to share publicly.
 
-You need Patrician III and the P3Modding modloader.
+<details>
+<summary>For developers</summary>
 
-1. Download patrician-build_anywhere-0.2.0-beta.zip from the [Releases](https://github.com/onethree7/patrician-build_anywhere/releases) page.
-2. Extract it into the game folder, keeping the mods directory structure. Copy mods\build_anywhere.dll into the game's mods folder.
-3. Start the game with Patrician3_modloader.exe.
-
-There is no configuration file. Remove mods\build_anywhere.dll to uninstall.
-
-## Something went wrong?
-
-Open a [GitHub Issue](https://github.com/onethree7/patrician-build_anywhere/issues) and include:
-
-- Game edition and the Patrician3.exe file version or SHA-256 hash.
-- P3Modding modloader version.
-- Town, building type and the kind of ground where the preview or placement failed. For demolition, the building type and its owner.
-- Steps to reproduce, expected result and what happened instead.
-- A screenshot and relevant modloader log, if available.
-
-Please do not attach a save unless you are comfortable making it public. A light preview only confirms that the mod accepts the location's terrain and footprint; it does not skip the game's normal construction checks.
-
-## For developers
-
-Rust and the Windows target i686-pc-windows-msvc are required. From the project folder:
+Needs Rust with the `i686-pc-windows-msvc` target.
 
     rustup target add i686-pc-windows-msvc
-    cargo build --locked --release --target i686-pc-windows-msvc
-
-The DLL is created at target/i686-pc-windows-msvc/release/build_anywhere.dll. Run powershell -File tools\package.ps1 to build the release ZIP and a standalone DLL in dist\.
-
-    patrician-build_anywhere/
-    ├── assets/
-    │   └── build-anywhere-cover.png
-    ├── Cargo.toml
-    ├── Cargo.lock
-    ├── LICENSE
-    ├── README.md
-    ├── src/
-    │   ├── game_data.rs
-    │   └── lib.rs
-    └── tools/package.ps1
-
-Checks:
-
-    cargo fmt --all -- --check
     cargo test --locked --target i686-pc-windows-msvc
     cargo build --locked --release --target i686-pc-windows-msvc
 
+`powershell -File tools\package.ps1` builds the release ZIP into `dist\`. Building IDs follow the P3Modding [building reference](https://p3modding.github.io/basics/buildings.html).
+
+</details>
+
 ## License
 
-The mod source is licensed under the Apache License 2.0. No Patrician III game files or artwork are included.
+Apache License 2.0. No Patrician III game files or artwork are included.
