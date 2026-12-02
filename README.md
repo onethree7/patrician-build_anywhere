@@ -3,6 +3,7 @@
 </p>
 
 <h1 align="center">Build Anywhere</h1>
+<h1 align="center">Destroy Everything</h1>
 
 <p align="center"><b>Build where you shouldn't. Tear down what isn't yours.</b><br>
 A Patrician III mod · 0.2.0-beta · slowly maintained, mostly for fun</p>
