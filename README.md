@@ -38,7 +38,7 @@ To uninstall, delete `mods\build_anywhere.dll`.
 
 ## Compatibility
 
-Tested on the Patrician III development test installation with the P3Modding modloader. If your executable doesn't match, the mod logs an error at startup and leaves the game alone.
+Tested on Patrician III (STEAM/GOG) installation with the P3Modding modloader. If your executable doesn't match, the mod logs an error at startup and leaves the game alone.
 
 ## Broke something interesting?
 
