@@ -48,6 +48,17 @@ const DEMOLISH_COMMAND_Y: usize = 0x10;
 // slot count at +0x776, free list at +0x760, and linked lists headed at +0x762..+0x76a.
 // The executor only walks the owner's lists and the +0x762 list; city-owned houses
 // live in +0x764 (observed in game).
+// The town view draws a progress overlay over each of the player's buildings of one
+// type with `call 0x0059bc90` (this = town view, args x, y, alpha). The callee looks
+// the building's sprite up through the view's cell grid (+0xc30c, u32 cells, row width
+// at +0xc314, low word = sprite index) in the sprite table at +0x98 and dereferences it
+// unchecked. A building placed off its native site can sit on a cell without a sprite
+// (index 0, null), so the draw is skipped there.
+const BUILDING_OVERLAY_CALL: u32 = 0x0059_bc4b;
+const BUILDING_OVERLAY_DRAW: u32 = 0x0059_bc90;
+const TOWN_VIEW_SPRITES: usize = 0x98;
+const TOWN_VIEW_CELLS: usize = 0xc30c;
+const TOWN_VIEW_ROW_WIDTH: usize = 0xc314;
 const TOWN_BUILDING_AT: u32 = 0x0051_f1f0;
 const TOWN_BUILDING_SLOT_COUNT: usize = 0x776;
 const TOWN_SEARCHED_BUILDING_LIST: usize = 0x762;
@@ -165,6 +176,11 @@ unsafe fn install_hooks() -> Result<(), String> {
     patches.push((VALIDATE_CALL, validator, validate_hook));
     patches.extend(MUTATE_CALLS.iter().copied().map(|site| (site, mutator, mutate_hook)));
     patches.push((DEMOLISH_COMMAND_CALL, demolish_executor, demolish_hook));
+    patches.push((
+        BUILDING_OVERLAY_CALL,
+        image_address(image_base, BUILDING_OVERLAY_DRAW),
+        draw_building_overlay_if_drawable as *const () as usize as u32,
+    ));
 
     for &(site_va, expected_target, _) in &patches {
         let site = image_address(image_base, site_va);
@@ -241,7 +257,7 @@ unsafe fn install_hooks() -> Result<(), String> {
     }
 
     info!(
-        "Installed {} early site checks, {} building previews, {} preview checks, one placement check, {} placement hooks, one demolition command hook, and {} building-panel hooks",
+        "Installed {} early site checks, {} building previews, {} preview checks, one placement check, {} placement hooks, one demolition command hook, one overlay guard, and {} building-panel hooks",
         SITE_VALIDATE_CALLS.len(),
         BUILD_PREVIEW_CALLS.len(),
         PREVIEW_VALIDATE_CALLS.len(),
@@ -283,6 +299,7 @@ unsafe fn validate_image(image_base: u32) -> Result<(), String> {
         CURRENT_PLAYER_ID + 4,
         PLAYER_COUNT + 2,
         DEMOLISH_COMMAND_CALL + 5,
+        BUILDING_OVERLAY_CALL + 5,
         DEMOLITION_PANEL_UPDATE_SLOTS
             .iter()
             .chain(DEMOLITION_PANEL_OPEN_SLOTS.iter())
@@ -502,6 +519,35 @@ unsafe extern "thiscall" fn demolish_foreign_building(command: *mut u8) {
         ptr::write_unaligned(target_head, ptr::read_unaligned(searched_head));
         ptr::write_unaligned(searched_head, saved_searched_head);
     }
+}
+
+unsafe extern "thiscall" fn draw_building_overlay_if_drawable(view: *mut u8, x: u32, y: u32, alpha: u32) {
+    let Some(image_base) = active_image_base() else {
+        return;
+    };
+    if !building_overlay_has_sprite(view, x, y) {
+        return;
+    }
+    let original: unsafe extern "thiscall" fn(*mut u8, u32, u32, u32) = mem::transmute(image_address(image_base, BUILDING_OVERLAY_DRAW) as usize);
+    original(view, x, y, alpha);
+}
+
+/// Mirrors the lookup in the overlay draw: cell = cells[width * y + x], sprite = sprites[cell & 0xffff].
+unsafe fn building_overlay_has_sprite(view: *mut u8, x: u32, y: u32) -> bool {
+    if view.is_null() {
+        return false;
+    }
+    let cells = ptr::read_unaligned(view.add(TOWN_VIEW_CELLS) as *const *const u32);
+    let sprites = ptr::read_unaligned(view.add(TOWN_VIEW_SPRITES) as *const *const *const u8);
+    let row_width = ptr::read_unaligned(view.add(TOWN_VIEW_ROW_WIDTH) as *const u32);
+    if cells.is_null() || sprites.is_null() {
+        return false;
+    }
+    let Some(index) = row_width.checked_mul(y).and_then(|row| row.checked_add(x)) else {
+        return false;
+    };
+    let sprite_index = ptr::read_unaligned(cells.add(index as usize)) & 0xffff;
+    !ptr::read_unaligned(sprites.add(sprite_index as usize)).is_null()
 }
 
 unsafe fn town_record(image_base: u32, town_index: u32) -> Option<*mut u8> {
@@ -1116,6 +1162,26 @@ mod tests {
             town_ground::HOUSE_SITE_HORIZONTAL as u8,
         ] {
             assert!(terrain_compatible(cell, TerrainProfile::DryLand), "cell {cell:#04x}");
+        }
+    }
+
+    #[test]
+    fn building_overlay_skips_cells_without_a_sprite() {
+        let sprite = 0u8;
+        let mut sprites = [ptr::null::<u8>(); 0x230];
+        sprites[0x22e] = &sprite;
+        let row_width = 4u32;
+        let mut cells = [0x0700_0000u32; 16];
+        cells[(row_width * 2 + 1) as usize] = 0x0000_022e;
+        let mut view = vec![0u8; TOWN_VIEW_ROW_WIDTH + 4];
+        unsafe {
+            ptr::write_unaligned(view.as_mut_ptr().add(TOWN_VIEW_SPRITES) as *mut *const *const u8, sprites.as_ptr());
+            ptr::write_unaligned(view.as_mut_ptr().add(TOWN_VIEW_CELLS) as *mut *const u32, cells.as_ptr());
+            ptr::write_unaligned(view.as_mut_ptr().add(TOWN_VIEW_ROW_WIDTH) as *mut u32, row_width);
+
+            assert!(building_overlay_has_sprite(view.as_mut_ptr(), 1, 2));
+            assert!(!building_overlay_has_sprite(view.as_mut_ptr(), 2, 1));
+            assert!(!building_overlay_has_sprite(ptr::null_mut(), 1, 2));
         }
     }
 
