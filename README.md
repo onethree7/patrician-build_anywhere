@@ -5,7 +5,7 @@
 <h1 align="center">Build Anywhere<br>Destroy Everything</h1>
 
 <p align="center"><b>Build where you shouldn't. Tear down what isn't yours.</b><br>
-A Patrician III mod · 0.2.0-beta · slowly maintained, mostly for fun</p>
+A Patrician III mod · 0.2.1-beta · slowly maintained, mostly for fun</p>
 
 ---
 
@@ -31,7 +31,7 @@ Something unexpected **will** happen. The game was never designed for players fl
 
 ## Install
 
-1. Get [**patrician-build_anywhere-0.2.0-beta.zip**](https://github.com/onethree7/patrician-build_anywhere/releases) and extract it into the game folder, so you end up with `mods\build_anywhere.dll`.
+1. Get [**patrician-build_anywhere-0.2.1-beta.zip**](https://github.com/onethree7/patrician-build_anywhere/releases) and extract it into the game folder, so you end up with `mods\build_anywhere.dll`.
 2. Start the game with `Patrician3_modloader.exe` (P3Modding modloader).
 
 To uninstall, delete `mods\build_anywhere.dll`.
